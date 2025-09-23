@@ -1,4 +1,4 @@
-name: Mt5-Lab Validation
+name: Mt5-Lab Validation Pipeline
 
 on:
   push:
@@ -6,36 +6,166 @@ on:
       - 'Experts/**/*.mq5'
       - 'Indicators/**/*.mq5'
       - 'Scripts/**/*.mq5'
+  pull_request:
+    paths:
+      - 'Experts/**/*.mq5'
+      - 'Indicators/**/*.mq5'
+      - 'Scripts/**/*.mq5'
   workflow_dispatch:
 
 jobs:
-  validate:
+  validate-mql5:
+    name: Validate MQL5 Files
     runs-on: windows-latest
+
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Validate MQL5 Files
-      shell: pwsh
-      run: |
-        Write-Host "Validating MQL5 files..." -ForegroundColor Green
-        $files = Get-ChildItem -Recurse -Filter "*.mq5"
-        if ($files.Count -eq 0) {
-          Write-Host "No MQL5 files found"
-          exit 0
-        }
-        Write-Host "Found $($files.Count) MQL5 files"
-        foreach ($file in $files) {
-          Write-Host "✅ $($file.Name)"
-        }
-        Write-Host "Validation complete"
-    
-    - name: Create Report
-      shell: pwsh
-      run: |
-        "# Validation Report`nFiles processed successfully" | Out-File "report.md"
-    
-    - name: Upload Report
-      uses: actions/upload-artifact@v3
-      with:
-        name: validation-report
-        path: report.md
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Validate MQL5 Code
+        shell: pwsh
+        run: |
+          Write-Host "=== MQL5 Validation Pipeline ===" -ForegroundColor Green
+
+          $validationResults = @()
+          $allValid = $true
+
+          function Test-MQL5File {
+            param($FilePath)
+
+            $fileName = [System.IO.Path]::GetFileName($FilePath)
+            $content = Get-Content $FilePath -Raw -ErrorAction SilentlyContinue
+
+            if (!$content) {
+              return @{ File = $fileName; Valid = $false; Issues = @("File empty or unreadable") }
+            }
+
+            $issues = @()
+
+            if ($content -notmatch '#property\s+(strict|version|copyright)') {
+              $issues += "Missing #property declarations"
+            }
+
+            if ($content -notmatch 'OnInit\s*\(\s*\)') {
+              $issues += "Missing OnInit() function"
+            }
+
+            if ($fileName -like "*EA*" -or $fileName -like "*Expert*") {
+              if ($content -notmatch 'OnTick\s*\(\s*\)') {
+                $issues += "Expert Advisor missing OnTick() function"
+              }
+            }
+
+            if ($fileName -like "*Indicator*" -or $fileName -like "*Ind*") {
+              if ($content -notmatch 'OnCalculate\s*\(') {
+                $issues += "Indicator missing OnCalculate() function"
+              }
+            }
+
+            $openBraces = ($content.ToCharArray() | Where-Object { $_ -eq '{' }).Count
+            $closeBraces = ($content.ToCharArray() | Where-Object { $_ -eq '}' }).Count
+            if ($openBraces -ne $closeBraces) {
+              $issues += "Unmatched braces (Open: $openBraces, Close: $closeBraces)"
+            }
+
+            $isValid = $issues.Count -eq 0
+            if (-not $isValid) { $script:allValid = $false }
+
+            return @{
+              File  = $fileName
+              Path  = $FilePath
+              Valid = $isValid
+              Issues = $issues
+              Type = if ($fileName -like "*EA*" -or $fileName -like "*Expert*") { "Expert Advisor" } 
+                     elseif ($fileName -like "*Indicator*" -or $fileName -like "*Ind*") { "Indicator" }
+                     else { "Script" }
+            }
+          }
+
+          $mql5Files = Get-ChildItem -Path . -Filter "*.mq5" -Recurse | Where-Object { $_.FullName -notlike "*\.git\*" }
+
+          if ($mql5Files.Count -eq 0) {
+            Write-Host "No MQL5 files found for validation" -ForegroundColor Yellow
+            exit 0
+          }
+
+          Write-Host "Found $($mql5Files.Count) MQL5 files" -ForegroundColor Cyan
+
+          foreach ($file in $mql5Files) {
+            $result = Test-MQL5File -FilePath $file.FullName
+            $validationResults += $result
+
+            $status = if ($result.Valid) { "✅" } else { "❌" }
+            Write-Host "$status $($result.File) ($($result.Type))" -ForegroundColor White
+
+            if (-not $result.Valid) {
+              foreach ($issue in $result.Issues) {
+                Write-Host "   • $issue" -ForegroundColor Red
+              }
+            }
+          }
+
+          $validCount = ($validationResults | Where-Object { $_.Valid }).Count
+          $totalCount = $validationResults.Count
+
+          Write-Host "`n=== Summary ===" -ForegroundColor Green
+          Write-Host "Total Files: $totalCount" -ForegroundColor White
+          Write-Host "Valid Files: $validCount" -ForegroundColor Green
+          Write-Host "Invalid Files: $($totalCount - $validCount)" -ForegroundColor Red
+
+          $validationResults | ConvertTo-Json -Depth 10 | Out-File "validation_results.json" -Encoding utf8
+
+          if (-not $allValid) {
+            Write-Host "❌ Validation failed!" -ForegroundColor Red
+            exit 1
+          }
+
+          Write-Host "✅ All files passed validation!" -ForegroundColor Green
+
+      - name: Generate Report
+        shell: pwsh
+        run: |
+          $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss 'UTC'"
+          $commit = $env:GITHUB_SHA.Substring(0, 7)
+
+          $statusLine = "No validation data available"
+          if (Test-Path "validation_results.json") {
+            $results = Get-Content "validation_results.json" | ConvertFrom-Json
+            $validCount = ($results | Where-Object { $_.Valid }).Count
+            $totalCount = $results.Count
+            $overall = if ($validCount -eq $totalCount) { "✅ All Passed" } else { "❌ Issues Found" }
+            $statusLine = "- **Files Analyzed:** $totalCount`n- **Valid Files:** $validCount`n- **Status:** $overall"
+          }
+
+          $lines = @(
+            "# Mt5-Lab Validation Report",
+            "",
+            "**Generated:** $timestamp  ",
+            "**Commit:** $commit  ",
+            "",
+            "## Validation Results",
+            $statusLine,
+            "",
+            "## Next Steps",
+            "1. Fix any validation issues shown above",
+            "2. Commit changes to re-run validation",
+            "3. Deploy validated files to MetaTrader 5",
+            "",
+            "---",
+            "*Generated by Mt5-Lab CI/CD Pipeline*"
+          )
+          ($lines -join "`n") | Out-File "VALIDATION_REPORT.md" -Encoding utf8
+
+      - name: Upload Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-results
+          path: |
+            validation_results.json
+            VALIDATION_REPORT.md
+          retention-days: 30
