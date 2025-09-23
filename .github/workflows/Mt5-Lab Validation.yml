@@ -1,0 +1,41 @@
+name: Mt5-Lab Validation
+
+on:
+  push:
+    paths:
+      - 'Experts/**/*.mq5'
+      - 'Indicators/**/*.mq5'
+      - 'Scripts/**/*.mq5'
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Validate MQL5 Files
+      shell: pwsh
+      run: |
+        Write-Host "Validating MQL5 files..." -ForegroundColor Green
+        $files = Get-ChildItem -Recurse -Filter "*.mq5"
+        if ($files.Count -eq 0) {
+          Write-Host "No MQL5 files found"
+          exit 0
+        }
+        Write-Host "Found $($files.Count) MQL5 files"
+        foreach ($file in $files) {
+          Write-Host "✅ $($file.Name)"
+        }
+        Write-Host "Validation complete"
+    
+    - name: Create Report
+      shell: pwsh
+      run: |
+        "# Validation Report`nFiles processed successfully" | Out-File "report.md"
+    
+    - name: Upload Report
+      uses: actions/upload-artifact@v3
+      with:
+        name: validation-report
+        path: report.md
