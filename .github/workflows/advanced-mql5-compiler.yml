@@ -23,466 +23,437 @@ jobs:
     outputs:
       compilation-status: ${{ steps.compile.outputs.status }}
       error-report: ${{ steps.compile.outputs.errors }}
-    
+    permissions:
+      contents: read
+
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
-    
-    - name: Setup Python for Error Processing
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
-    
-    - name: Install MetaTrader 5 Terminal
-      shell: pwsh
-      run: |
-        Write-Host "Installing MetaTrader 5 for compilation..." -ForegroundColor Green
-        
-        # Download MT5 installer
-        $mt5Installer = "mt5setup.exe"
-        Invoke-WebRequest -Uri $env:MT5_DOWNLOAD_URL -OutFile $mt5Installer
-        
-        # Install MT5 silently
-        Start-Process -FilePath $mt5Installer -ArgumentList "/S" -Wait -NoNewWindow
-        
-        # Wait for installation
-        Start-Sleep -Seconds 30
-        
-        # Find MetaEditor
-        $possiblePaths = @(
-          "C:\Program Files\MetaTrader 5\metaeditor64.exe",
-          "C:\Program Files (x86)\MetaTrader 5\metaeditor64.exe",
-          "${env:LOCALAPPDATA}\Programs\MetaTrader 5\metaeditor64.exe"
-        )
-        
-        $metaEditor = $null
-        foreach ($path in $possiblePaths) {
-          if (Test-Path $path) {
-            $metaEditor = $path
-            break
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python for Error Processing
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install MetaTrader 5 Terminal
+        shell: pwsh
+        run: |
+          Write-Host "Installing MetaTrader 5 for compilation..." -ForegroundColor Green
+
+          $mt5Installer = "mt5setup.exe"
+          Invoke-WebRequest -Uri $env:MT5_DOWNLOAD_URL -OutFile $mt5Installer
+
+          Start-Process -FilePath $mt5Installer -ArgumentList "/S" -Wait -NoNewWindow
+          Start-Sleep -Seconds 30
+
+          $possiblePaths = @(
+            "C:\Program Files\MetaTrader 5\metaeditor64.exe",
+            "C:\Program Files (x86)\MetaTrader 5\metaeditor64.exe",
+            "${env:LOCALAPPDATA}\Programs\MetaTrader 5\metaeditor64.exe"
+          )
+
+          $metaEditor = $null
+          foreach ($path in $possiblePaths) {
+            if (Test-Path $path) { $metaEditor = $path; break }
           }
-        }
-        
-        if ($metaEditor) {
-          Write-Host "MetaEditor found at: $metaEditor" -ForegroundColor Green
-          echo "METAEDITOR_PATH=$metaEditor" >> $env:GITHUB_ENV
-        } else {
-          Write-Host "MetaEditor not found - using alternative compilation method" -ForegroundColor Yellow
-          echo "USE_ALTERNATIVE_COMPILER=true" >> $env:GITHUB_ENV
-        }
-    
-    - name: Compile MQL5 Files
-      id: compile
-      shell: pwsh
-      run: |
-        Write-Host "=== MQL5 Compilation Process ===" -ForegroundColor Magenta
-        
-        $compilationResults = @()
-        $allSuccess = $true
-        $errorDetails = @()
-        
-        # Find all MQL5 files
-        $mql5Files = Get-ChildItem -Recurse -Filter "*.mq5" | Where-Object { $_.FullName -notlike "*\.git\*" }
-        
-        if ($mql5Files.Count -eq 0) {
-          Write-Host "No MQL5 files found" -ForegroundColor Yellow
-          echo "status=no-files" >> $env:GITHUB_OUTPUT
-          exit 0
-        }
-        
-        Write-Host "Found $($mql5Files.Count) MQL5 files to compile" -ForegroundColor Cyan
-        
-        function Compile-MQL5File {
-          param($FilePath, $FileName)
-          
-          Write-Host "Compiling: $FileName" -ForegroundColor Cyan
-          
-          if ($env:METAEDITOR_PATH -and (Test-Path $env:METAEDITOR_PATH)) {
-            # Use MetaEditor for compilation
-            $compileArgs = @("/compile", $FilePath, "/log")
-            $process = Start-Process -FilePath $env:METAEDITOR_PATH -ArgumentList $compileArgs -Wait -PassThru -NoNewWindow
-            
-            $success = $process.ExitCode -eq 0
-            
-            # Check for compiled file (.ex5)
-            $ex5Path = $FilePath -replace '\.mq5$', '.ex5'
-            $compiledExists = Test-Path $ex5Path
-            
-            return @{
-              Success = $success -and $compiledExists
-              ExitCode = $process.ExitCode
-              CompiledFile = if ($compiledExists) { $ex5Path } else { $null }
-            }
+
+          if ($metaEditor) {
+            Write-Host "MetaEditor found at: $metaEditor" -ForegroundColor Green
+            "METAEDITOR_PATH=$metaEditor" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           } else {
-            # Alternative: Comprehensive syntax validation (simulate compilation)
-            return Invoke-AdvancedValidation -FilePath $FilePath -FileName $FileName
+            Write-Host "MetaEditor not found - using alternative compilation method" -ForegroundColor Yellow
+            "USE_ALTERNATIVE_COMPILER=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
-        }
-        
-        function Invoke-AdvancedValidation {
-          param($FilePath, $FileName)
-          
-          $content = Get-Content $FilePath -Raw -ErrorAction SilentlyContinue
-          $issues = @()
-          
-          # Comprehensive MQL5 validation
-          if (!$content) {
-            $issues += "File is empty or unreadable"
-            return @{ Success = $false; Issues = $issues }
+
+      - name: Compile MQL5 Files
+        id: compile
+        shell: pwsh
+        run: |
+          Write-Host "=== MQL5 Compilation Process ===" -ForegroundColor Magenta
+
+          $compilationResults = @()
+          $allSuccess = $true
+          $errorDetails = @()
+
+          $mql5Files = Get-ChildItem -Recurse -Filter "*.mq5" | Where-Object { $_.FullName -notlike "*\.git\*" }
+
+          if ($mql5Files.Count -eq 0) {
+            Write-Host "No MQL5 files found" -ForegroundColor Yellow
+            "status=no-files" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            exit 0
           }
-          
-          # Required properties
-          if ($content -notmatch '#property\s+(strict|version|copyright)') {
-            $issues += "Missing required #property declarations (strict, version, or copyright)"
-          }
-          
-          # Function validation
-          if ($content -notmatch 'int\s+OnInit\s*\(\s*\)') {
-            $issues += "Missing or incorrect OnInit() function signature"
-          }
-          
-          if ($content -notmatch 'void\s+OnDeinit\s*\(\s*const\s+int\s+reason\s*\)') {
-            $issues += "Missing or incorrect OnDeinit(const int reason) function"
-          }
-          
-          # Type-specific validation
-          if ($FileName -like "*EA*" -or $FileName -like "*Expert*") {
-            if ($content -notmatch 'void\s+OnTick\s*\(\s*\)') {
-              $issues += "Expert Advisor missing OnTick() function"
+
+          Write-Host "Found $($mql5Files.Count) MQL5 files to compile" -ForegroundColor Cyan
+
+          function Compile-MQL5File {
+            param($FilePath, $FileName)
+
+            Write-Host "Compiling: $FileName" -ForegroundColor Cyan
+
+            if ($env:METAEDITOR_PATH -and (Test-Path $env:METAEDITOR_PATH)) {
+              $compileArgs = @("/compile", $FilePath, "/log")
+              $process = Start-Process -FilePath $env:METAEDITOR_PATH -ArgumentList $compileArgs -Wait -PassThru -NoNewWindow
+              $success = $process.ExitCode -eq 0
+
+              $ex5Path = $FilePath -replace '\.mq5$', '.ex5'
+              $compiledExists = Test-Path $ex5Path
+
+              return @{
+                Success = $success -and $compiledExists
+                ExitCode = $process.ExitCode
+                CompiledFile = if ($compiledExists) { $ex5Path } else { $null }
+              }
+            } else {
+              return Invoke-AdvancedValidation -FilePath $FilePath -FileName $FileName
             }
           }
-          
-          if ($FileName -like "*Indicator*" -or $FileName -like "*Ind*") {
-            if ($content -notmatch 'int\s+OnCalculate\s*\(') {
-              $issues += "Indicator missing OnCalculate() function"
+
+          function Invoke-AdvancedValidation {
+            param($FilePath, $FileName)
+
+            $content = Get-Content $FilePath -Raw -ErrorAction SilentlyContinue
+            $issues = @()
+
+            if (!$content) {
+              $issues += "File is empty or unreadable"
+              return @{ Success = $false; Issues = $issues }
             }
-            if ($content -notmatch '#property\s+indicator_') {
-              $issues += "Indicator missing #property indicator_ declarations"
+
+            if ($content -notmatch '#property\s+(strict|version|copyright)') {
+              $issues += "Missing required #property declarations (strict, version, or copyright)"
             }
-          }
-          
-          # Syntax validation
-          $openBraces = ($content.ToCharArray() | Where-Object { $_ -eq '{' }).Count
-          $closeBraces = ($content.ToCharArray() | Where-Object { $_ -eq '}' }).Count
-          if ($openBraces -ne $closeBraces) {
-            $issues += "Unmatched braces: $openBraces opening, $closeBraces closing"
-          }
-          
-          # Semicolon validation (basic)
-          $lines = $content -split "`n"
-          for ($i = 0; $i -lt $lines.Count; $i++) {
-            $line = $lines[$i].Trim()
-            if ($line -match '^\s*(int|double|string|bool|void)\s+' -and 
-                $line -notmatch '{\s*$' -and 
-                $line -notmatch ';\s*$' -and
-                $line -ne '') {
-              $issues += "Line $($i + 1): Possible missing semicolon"
+
+            if ($content -notmatch 'int\s+OnInit\s*\(\s*\)') {
+              $issues += "Missing or incorrect OnInit() function signature"
             }
-          }
-          
-          # Include validation
-          $includes = [regex]::Matches($content, '#include\s*[<"]([^>"]+)[>"]')
-          foreach ($include in $includes) {
-            $includePath = $include.Groups[1].Value
-            if ($includePath -notmatch '^(Trade\\|Expert\\|Math\\|Arrays\\|String)' -and 
-                $includePath -notmatch '\.(mqh|ex5)$') {
-              $issues += "Potentially invalid include: $includePath"
+
+            if ($content -notmatch 'void\s+OnDeinit\s*\(\s*const\s+int\s+reason\s*\)') {
+              $issues += "Missing or incorrect OnDeinit(const int reason) function"
             }
-          }
-          
-          return @{
-            Success = $issues.Count -eq 0
-            Issues = $issues
-          }
-        }
-        
-        # Compile each file
-        foreach ($file in $mql5Files) {
-          $result = Compile-MQL5File -FilePath $file.FullName -FileName $file.Name
-          
-          $compilationResult = @{
-            File = $file.Name
-            Path = $file.FullName
-            Success = $result.Success
-            Type = if ($file.Name -like "*EA*" -or $file.Name -like "*Expert*") { "Expert Advisor" }
-                   elseif ($file.Name -like "*Indicator*" -or $file.Name -like "*Ind*") { "Indicator" }
-                   else { "Script" }
-          }
-          
-          if ($result.Success) {
-            Write-Host "✅ $($file.Name) - Compilation successful" -ForegroundColor Green
-            if ($result.CompiledFile) {
-              $compilationResult.CompiledFile = $result.CompiledFile
+
+            if ($FileName -like "*EA*" -or $FileName -like "*Expert*") {
+              if ($content -notmatch 'void\s+OnTick\s*\(\s*\)') {
+                $issues += "Expert Advisor missing OnTick() function"
+              }
             }
-          } else {
-            Write-Host "❌ $($file.Name) - Compilation failed" -ForegroundColor Red
-            $allSuccess = $false
-            
-            $fileErrors = @{
+
+            if ($FileName -like "*Indicator*" -or $FileName -like "*Ind*") {
+              if ($content -notmatch 'int\s+OnCalculate\s*\(') {
+                $issues += "Indicator missing OnCalculate() function"
+              }
+              if ($content -notmatch '#property\s+indicator_') {
+                $issues += "Indicator missing #property indicator_ declarations"
+              }
+            }
+
+            $openBraces = ($content.ToCharArray() | Where-Object { $_ -eq '{' }).Count
+            $closeBraces = ($content.ToCharArray() | Where-Object { $_ -eq '}' }).Count
+            if ($openBraces -ne $closeBraces) {
+              $issues += "Unmatched braces: $openBraces opening, $closeBraces closing"
+            }
+
+            $lines = $content -split "`n"
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              $line = $lines[$i].Trim()
+              if ($line -match '^\s*(int|double|string|bool|void)\s+' -and 
+                  $line -notmatch '{\s*$' -and 
+                  $line -notmatch ';\s*$' -and
+                  $line -ne '') {
+                $issues += "Line $($i + 1): Possible missing semicolon"
+              }
+            }
+
+            $includes = [regex]::Matches($content, '#include\s*[<"]([^>"]+)[>"]')
+            foreach ($include in $includes) {
+              $includePath = $include.Groups[1].Value
+              if ($includePath -notmatch '^(Trade\\|Expert\\|Math\\|Arrays\\|String)' -and 
+                  $includePath -notmatch '\.(mqh|ex5)$') {
+                $issues += "Potentially invalid include: $includePath"
+              }
+            }
+
+            return @{ Success = $issues.Count -eq 0; Issues = $issues }
+          }
+
+          foreach ($file in $mql5Files) {
+            $result = Compile-MQL5File -FilePath $file.FullName -FileName $file.Name
+
+            $compilationResult = @{
               File = $file.Name
-              Type = $compilationResult.Type
-              Issues = if ($result.Issues) { $result.Issues } else { @("Compilation failed with exit code: $($result.ExitCode)") }
+              Path = $file.FullName
+              Success = $result.Success
+              Type = if ($file.Name -like "*EA*" -or $file.Name -like "*Expert*") { "Expert Advisor" }
+                     elseif ($file.Name -like "*Indicator*" -or $file.Name -like "*Ind*") { "Indicator" }
+                     else { "Script" }
             }
-            $errorDetails += $fileErrors
-            $compilationResult.Issues = $fileErrors.Issues
-            
-            # Display errors
-            foreach ($issue in $fileErrors.Issues) {
-              Write-Host "   • $issue" -ForegroundColor Red
+
+            if ($result.Success) {
+              Write-Host "✅ $($file.Name) - Compilation successful" -ForegroundColor Green
+              if ($result.CompiledFile) { $compilationResult.CompiledFile = $result.CompiledFile }
+            } else {
+              Write-Host "❌ $($file.Name) - Compilation failed" -ForegroundColor Red
+              $allSuccess = $false
+
+              $fileErrors = @{
+                File = $file.Name
+                Type = $compilationResult.Type
+                Issues = if ($result.Issues) { $result.Issues } else { @("Compilation failed with exit code: $($result.ExitCode)") }
+              }
+              $errorDetails += $fileErrors
+              $compilationResult.Issues = $fileErrors.Issues
+
+              foreach ($issue in $fileErrors.Issues) { Write-Host "   • $issue" -ForegroundColor Red }
+            }
+
+            $compilationResults += $compilationResult
+          }
+
+          $successCount = ($compilationResults | Where-Object { $_.Success }).Count
+          $totalCount = $compilationResults.Count
+
+          Write-Host "`n=== Compilation Summary ===" -ForegroundColor Magenta
+          Write-Host "Total Files: $totalCount" -ForegroundColor White
+          Write-Host "Successful: $successCount" -ForegroundColor Green
+          Write-Host "Failed: $($totalCount - $successCount)" -ForegroundColor Red
+
+          $compilationResults | ConvertTo-Json -Depth 10 | Out-File "compilation_results.json" -Encoding utf8
+
+          $status = if ($allSuccess) { "success" } else { "failed" }
+          "status=$status" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          if ($errorDetails.Count -gt 0) {
+            $errorJson = $errorDetails | ConvertTo-Json -Depth 10 -Compress
+            "errors=$errorJson" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+          if (-not $allSuccess) {
+            Write-Host "`n❌ Compilation failed! Check errors above." -ForegroundColor Red
+            exit 1
+          }
+
+          Write-Host "`n✅ All files compiled successfully!" -ForegroundColor Green
+
+      - name: Upload Compiled Files
+        if: steps.compile.outputs.status == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-ex5-files
+          path: |
+            **/*.ex5
+          retention-days: 30
+
+      - name: Generate Error Report for Codex
+        if: steps.compile.outputs.status == 'failed'
+        shell: pwsh
+        run: |
+          Write-Host "Generating detailed error report for OpenAI Codex..." -ForegroundColor Yellow
+
+          $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss 'UTC'"
+          $commit = $env:GITHUB_SHA.Substring(0, 7)
+          $iteration = "${{ github.event.inputs.codex_iteration }}"
+          if (!$iteration) { $iteration = "1" }
+
+          $results = @()
+          if (Test-Path "compilation_results.json") {
+            $results = Get-Content "compilation_results.json" | ConvertFrom-Json
+          }
+          $failedFiles = $results | Where-Object { -not $_.Success }
+
+          $errorLines = @(
+            "# MQL5 Compilation Error Report for OpenAI Codex",
+            "",
+            "## Compilation Context",
+            "- **Timestamp:** $timestamp",
+            "- **Commit:** $commit",
+            "- **Iteration:** $iteration",
+            "- **Repository:** ${{ github.repository }}",
+            "- **Branch:** ${{ github.ref_name }}",
+            "",
+            "## Compilation Results",
+            "- **Total Files:** $($results.Count)",
+            "- **Failed Files:** $($failedFiles.Count)",
+            "- **Success Rate:** $(if ($results.Count -gt 0) { [math]::Round((($results.Count - $failedFiles.Count) / $results.Count) * 100, 1) } else { 0 })%",
+            "",
+            "## Critical Issues Requiring Fixes",
+            ""
+          )
+
+          foreach ($f in $failedFiles) {
+            $errorLines += "### ❌ $($f.File) ($($f.Type))"
+            $errorLines += "**Issues Found:**"
+            foreach ($i in $f.Issues) { $errorLines += "- $i" }
+            $errorLines += "**Required Actions:**"
+            $errorLines += "- Fix the issues listed above"
+            $errorLines += "- Ensure proper MQL5 syntax and structure"
+            $errorLines += "- Test compilation locally before committing"
+            $errorLines += ""
+            $errorLines += "---"
+            $errorLines += ""
+          }
+
+          $errorLines += @(
+            "## MQL5 Coding Standards Reminder",
+            "1. **Required Properties:** Every file must have #property strict, version, and copyright",
+            "2. **Required Functions:**",
+            "   - All files: OnInit(), OnDeinit()",
+            "   - Expert Advisors: OnTick()",
+            "   - Indicators: OnCalculate(), #property indicator_ declarations",
+            "3. **Syntax:** Perfect brace matching, proper semicolons, valid includes",
+            "4. **Structure:** Professional error handling, input validation",
+            "",
+            "## Next Steps for OpenAI Codex",
+            "1. **Analyze each error above carefully**",
+            "2. **Generate corrected MQL5 code addressing ALL issues**",
+            "3. **Ensure compliance with MQL5 validation protocols**",
+            "4. **Test logic flow and syntax before submission**",
+            "5. **Commit fixes to trigger re-compilation**",
+            "",
+            "## Auto-Retry Information",
+            "- This is iteration #$iteration",
+            "- Maximum iterations: 5",
+            "- Commit message format: ""Codex Fix Iteration $iteration: [description]""",
+            "",
+            "---",
+            "*Generated by Mt5-Lab Advanced Compiler Pipeline*",
+            "*Next compilation will be iteration #$([int]$iteration + 1)*"
+          )
+
+          ($errorLines -join "`n") | Out-File "CODEX_ERROR_REPORT.md" -Encoding utf8
+          Write-Host "Error report generated for OpenAI Codex feedback" -ForegroundColor Green
+
+      - name: Generate Success Report
+        if: steps.compile.outputs.status == 'success'
+        shell: pwsh
+        run: |
+          Write-Host "Generating success report..." -ForegroundColor Green
+
+          $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss 'UTC'"
+          $commit = $env:GITHUB_SHA.Substring(0, 7)
+
+          $results = @()
+          if (Test-Path "compilation_results.json") {
+            $results = Get-Content "compilation_results.json" | ConvertFrom-Json
+          }
+
+          $lines = @(
+            "# ✅ MQL5 Compilation Success Report",
+            "",
+            "## Compilation Details",
+            "- **Timestamp:** $timestamp",
+            "- **Commit:** $commit",
+            "- **Files Compiled:** $($results.Count)",
+            "- **Success Rate:** 100%",
+            "",
+            "## Successfully Compiled Files"
+          )
+
+          foreach ($r in $results) {
+            if ($r.Success) {
+              $out = if ($r.CompiledFile) { "- **Output:** $($r.CompiledFile)" } else { "- **Validation:** Passed all checks" }
+              $lines += @("### ✅ $($r.File) ($($r.Type))", "- **Status:** Compilation successful", "- **Type:** $($r.Type)", $out, "")
             }
           }
-          
-          $compilationResults += $compilationResult
-        }
-        
-        # Generate summary
-        $successCount = ($compilationResults | Where-Object { $_.Success }).Count
-        $totalCount = $compilationResults.Count
-        
-        Write-Host "`n=== Compilation Summary ===" -ForegroundColor Magenta
-        Write-Host "Total Files: $totalCount" -ForegroundColor White
-        Write-Host "Successful: $successCount" -ForegroundColor Green
-        Write-Host "Failed: $($totalCount - $successCount)" -ForegroundColor Red
-        
-        # Save results
-        $compilationResults | ConvertTo-Json -Depth 10 | Out-File "compilation_results.json" -Encoding utf8
-        
-        # Set outputs for next steps
-        $status = if ($allSuccess) { "success" } else { "failed" }
-        echo "status=$status" >> $env:GITHUB_OUTPUT
-        
-        if ($errorDetails.Count -gt 0) {
-          $errorJson = $errorDetails | ConvertTo-Json -Depth 10 -Compress
-          echo "errors=$errorJson" >> $env:GITHUB_OUTPUT
-        }
-        
-        if (-not $allSuccess) {
-          Write-Host "`n❌ Compilation failed! Check errors above." -ForegroundColor Red
-          exit 1
-        }
-        
-        Write-Host "`n✅ All files compiled successfully!" -ForegroundColor Green
-    
-    - name: Upload Compiled Files
-      if: steps.compile.outputs.status == 'success'
-      uses: actions/upload-artifact@v4
-      with:
-        name: compiled-ex5-files
-        path: |
-          **/*.ex5
-        retention-days: 30
-    
-    - name: Generate Error Report for Codex
-      if: steps.compile.outputs.status == 'failed'
-      shell: pwsh
-      run: |
-        Write-Host "Generating detailed error report for OpenAI Codex..." -ForegroundColor Yellow
-        
-        $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss UTC"
-        $commit = $env:GITHUB_SHA.Substring(0, 7)
-        $iteration = "${{ github.event.inputs.codex_iteration }}"
-        if (!$iteration) { $iteration = "1" }
-        
-        # Load compilation results
-        $results = @()
-        if (Test-Path "compilation_results.json") {
-          $results = Get-Content "compilation_results.json" | ConvertFrom-Json
-        }
-        
-        $failedFiles = $results | Where-Object { -not $_.Success }
-        
-        $errorReport = @"
-# MQL5 Compilation Error Report for OpenAI Codex
 
-## Compilation Context
-- **Timestamp:** $timestamp
-- **Commit:** $commit  
-- **Iteration:** $iteration
-- **Repository:** ${{ github.repository }}
-- **Branch:** ${{ github.ref_name }}
+          $lines += @(
+            "## Ready for Deployment",
+            "All files have been validated and are ready for deployment to MetaTrader 5:",
+            "",
+            "1. **Download compiled files** from GitHub Actions artifacts",
+            "2. **Copy to MT5 data folder:** ``C:\Users\[User]\AppData\Roaming\MetaQuotes\Terminal\[ID]\MQL5\``",
+            "3. **Test in MetaTrader 5** Strategy Tester or live charts",
+            "4. **Deploy for trading** once testing confirms functionality",
+            "",
+            "## Quality Metrics",
+            "- ✅ All required properties present",
+            "- ✅ All required functions implemented",
+            "- ✅ Syntax validation passed",
+            "- ✅ Structure validation passed",
+            "- ✅ Professional coding standards met",
+            "",
+            "---",
+            "*Generated by Mt5-Lab Advanced Compiler Pipeline*",
+            "*Your MQL5 trading system is ready for deployment!*"
+          )
 
-## Compilation Results
-- **Total Files:** $($results.Count)
-- **Failed Files:** $($failedFiles.Count)
-- **Success Rate:** $(if ($results.Count -gt 0) { [math]::Round((($results.Count - $failedFiles.Count) / $results.Count) * 100, 1) } else { 0 })%
+          ($lines -join "`n") | Out-File "COMPILATION_SUCCESS_REPORT.md" -Encoding utf8
+          Write-Host "Success report generated" -ForegroundColor Green
 
-## Critical Issues Requiring Fixes
-
-$($failedFiles | ForEach-Object {
-"### ❌ $($_.File) ($($_.Type))
-**Issues Found:**
-$($_.Issues | ForEach-Object { "- $_" } | Out-String)
-**Required Actions:**
-- Fix the issues listed above
-- Ensure proper MQL5 syntax and structure
-- Test compilation locally before committing
-
----
-"
-})
-
-## MQL5 Coding Standards Reminder
-1. **Required Properties:** Every file must have #property strict, version, and copyright
-2. **Required Functions:** 
-   - All files: OnInit(), OnDeinit()
-   - Expert Advisors: OnTick()
-   - Indicators: OnCalculate(), #property indicator_ declarations
-3. **Syntax:** Perfect brace matching, proper semicolons, valid includes
-4. **Structure:** Professional error handling, input validation
-
-## Next Steps for OpenAI Codex
-1. **Analyze each error above carefully**
-2. **Generate corrected MQL5 code addressing ALL issues**
-3. **Ensure compliance with MQL5 validation protocols**
-4. **Test logic flow and syntax before submission**
-5. **Commit fixes to trigger re-compilation**
-
-## Auto-Retry Information
-- This is iteration #$iteration
-- Maximum iterations: 5
-- Commit message format: "Codex Fix Iteration $iteration: [description]"
-
----
-*Generated by Mt5-Lab Advanced Compiler Pipeline*
-*Next compilation will be iteration #$([int]$iteration + 1)*
-"@
-        
-        $errorReport | Out-File "CODEX_ERROR_REPORT.md" -Encoding utf8
-        Write-Host "Error report generated for OpenAI Codex feedback" -ForegroundColor Green
-    
-    - name: Generate Success Report
-      if: steps.compile.outputs.status == 'success'  
-      shell: pwsh
-      run: |
-        Write-Host "Generating success report..." -ForegroundColor Green
-        
-        $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss UTC"
-        $commit = $env:GITHUB_SHA.Substring(0, 7)
-        
-        # Load results
-        $results = @()
-        if (Test-Path "compilation_results.json") {
-          $results = Get-Content "compilation_results.json" | ConvertFrom-Json
-        }
-        
-        $successReport = @"
-# ✅ MQL5 Compilation Success Report
-
-## Compilation Details
-- **Timestamp:** $timestamp
-- **Commit:** $commit
-- **Files Compiled:** $($results.Count)
-- **Success Rate:** 100%
-
-## Successfully Compiled Files
-$($results | ForEach-Object {
-"### ✅ $($_.File) ($($_.Type))
-- **Status:** Compilation successful
-- **Type:** $($_.Type)
-$(if ($_.CompiledFile) { "- **Output:** $($_.CompiledFile)" } else { "- **Validation:** Passed all checks" })
-"
-})
-
-## Ready for Deployment
-All files have been validated and are ready for deployment to MetaTrader 5:
-
-1. **Download compiled files** from GitHub Actions artifacts
-2. **Copy to MT5 data folder:** ``C:\Users\[User]\AppData\Roaming\MetaQuotes\Terminal\[ID]\MQL5\``
-3. **Test in MetaTrader 5** Strategy Tester or live charts
-4. **Deploy for trading** once testing confirms functionality
-
-## Quality Metrics
-- ✅ All required properties present
-- ✅ All required functions implemented  
-- ✅ Syntax validation passed
-- ✅ Structure validation passed
-- ✅ Professional coding standards met
-
----
-*Generated by Mt5-Lab Advanced Compiler Pipeline*
-*Your MQL5 trading system is ready for deployment!*
-"@
-        
-        $successReport | Out-File "COMPILATION_SUCCESS_REPORT.md" -Encoding utf8
-        Write-Host "Success report generated" -ForegroundColor Green
-    
-    - name: Upload Reports and Results
-      uses: actions/upload-artifact@v4
-      with:
-        name: compilation-reports
-        path: |
-          compilation_results.json
-          CODEX_ERROR_REPORT.md
-          COMPILATION_SUCCESS_REPORT.md
-        retention-days: 30
+      - name: Upload Reports and Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: compilation-reports
+          path: |
+            compilation_results.json
+            CODEX_ERROR_REPORT.md
+            COMPILATION_SUCCESS_REPORT.md
+          retention-days: 30
 
   notify-codex:
     name: Notify Codex of Results
     runs-on: ubuntu-latest
     needs: compile-mql5
     if: always()
-    
+    permissions:
+      issues: write
+      contents: read
+
     steps:
-    - name: Checkout Repository  
-      uses: actions/checkout@v4
-    
-    - name: Create Issue for Failed Compilation
-      if: needs.compile-mql5.outputs.compilation-status == 'failed'
-      uses: actions/github-script@v6
-      with:
-        script: |
-          const fs = require('fs');
-          
-          // Download the error report artifact would go here
-          // For now, create issue with basic error info
-          
-          const issueTitle = `🔄 Codex Auto-Fix Required - Compilation Failed (Iteration ${{ github.event.inputs.codex_iteration || '1' }})`;
-          const issueBody = `
-          ## Compilation Failed - OpenAI Codex Auto-Fix Needed
-          
-          **Commit:** ${{ github.sha }}
-          **Status:** ${{ needs.compile-mql5.outputs.compilation-status }}
-          **Iteration:** ${{ github.event.inputs.codex_iteration || '1' }}
-          
-          ## Action Required
-          1. Check the compilation error report in the Actions artifacts
-          2. Use OpenAI Codex to generate fixes for the reported issues
-          3. Commit the fixes to automatically trigger re-compilation
-          4. This issue will auto-close when compilation succeeds
-          
-          ## Error Summary
-          \`\`\`
-          ${{ needs.compile-mql5.outputs.error-report }}
-          \`\`\`
-          
-          ## Next Steps
-          - Download CODEX_ERROR_REPORT.md from Actions artifacts
-          - Apply the suggested fixes using OpenAI Codex
-          - Commit with message: "Codex Fix Iteration ${{ github.event.inputs.codex_iteration || '1' }}: [description]"
-          
-          *This issue was automatically created by the Mt5-Lab compilation pipeline.*
-          `;
-          
-          github.rest.issues.createIssue({
-            owner: context.repo.owner,
-            repo: context.repo.repo,
-            title: issueTitle,
-            body: issueBody,
-            labels: ['compilation-error', 'codex-autofix', 'high-priority']
-          });
-    
-    - name: Update Status
-      shell: bash  
-      run: |
-        echo "## Compilation Pipeline Status" >> $GITHUB_STEP_SUMMARY
-        echo "- **Status:** ${{ needs.compile-mql5.outputs.compilation-status }}" >> $GITHUB_STEP_SUMMARY
-        echo "- **Repository:** ${{ github.repository }}" >> $GITHUB_STEP_SUMMARY
-        echo "- **Commit:** ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
-        
-        if [ "${{ needs.compile-mql5.outputs.compilation-status }}" = "success" ]; then
-          echo "- **Result:** ✅ All files compiled successfully" >> $GITHUB_STEP_SUMMARY
-          echo "- **Artifacts:** Compiled .ex5 files available for download" >> $GITHUB_STEP_SUMMARY
-        else
-          echo "- **Result:** ❌ Compilation failed - Codex auto-fix triggered" >> $GITHUB_STEP_SUMMARY
-          echo "- **Action:** Check error report and apply fixes" >> $GITHUB_STEP_SUMMARY
-        fi
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Create Issue for Failed Compilation
+        if: needs.compile-mql5.outputs.compilation-status == 'failed'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issueTitle = `🔄 Codex Auto-Fix Required - Compilation Failed (Iteration ${'${{ github.event.inputs.codex_iteration || ''1'' }}'})`;
+            const issueBody = `
+            ## Compilation Failed - OpenAI Codex Auto-Fix Needed
+
+            **Commit:** ${{ github.sha }}
+            **Status:** ${{ needs.compile-mql5.outputs.compilation-status }}
+            **Iteration:** ${{ github.event.inputs.codex_iteration || '1' }}
+
+            ## Action Required
+            1. Check the compilation error report in the Actions artifacts
+            2. Use OpenAI Codex to generate fixes for the reported issues
+            3. Commit the fixes to automatically trigger re-compilation
+            4. This issue will auto-close when compilation succeeds
+
+            ## Error Summary
+            \`\`\`
+            ${{ needs.compile-mql5.outputs.error-report }}
+            \`\`\`
+
+            ## Next Steps
+            - Download CODEX_ERROR_REPORT.md from Actions artifacts
+            - Apply the suggested fixes using OpenAI Codex
+            - Commit with message: "Codex Fix Iteration ${{ github.event.inputs.codex_iteration || '1' }}: [description]"
+
+            *This issue was automatically created by the Mt5-Lab compilation pipeline.*
+            `;
+
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: issueTitle,
+              body: issueBody,
+              labels: ['compilation-error', 'codex-autofix', 'high-priority']
+            });
+
+      - name: Update Status
+        shell: bash
+        run: |
+          {
+            echo "## Compilation Pipeline Status"
+            echo "- **Status:** ${{ needs.compile-mql5.outputs.compilation-status }}"
+            echo "- **Repository:** ${{ github.repository }}"
+            echo "- **Commit:** ${{ github.sha }}"
+            if [ "${{ needs.compile-mql5.outputs.compilation-status }}" = "success" ]; then
+              echo "- **Result:** ✅ All files compiled successfully"
+              echo "- **Artifacts:** Compiled .ex5 files available for download"
+            else
+              echo "- **Result:** ❌ Compilation failed - Codex auto-fix triggered"
+              echo "- **Action:** Check error report and apply fixes"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
