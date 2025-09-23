@@ -404,13 +404,12 @@ jobs:
       - name: Create Issue for Failed Compilation
         if: needs.compile-mql5.outputs.compilation-status == 'failed'
         uses: actions/github-script@v7
-          permissions:
-          issues: write
         env:
           CODEX_ITERATION: ${{ github.event.inputs.codex_iteration || '1' }}
           COMP_STATUS: ${{ needs.compile-mql5.outputs.compilation-status }}
           ERROR_REPORT: ${{ needs.compile-mql5.outputs.error-report }}
           SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
         with:
           script: |
             const {context, github} = require('@actions/github');
@@ -449,8 +448,6 @@ jobs:
               body: issueBody,
               labels: ['compilation-error', 'codex-autofix', 'high-priority']
             });
-
-       
 
       - name: Update Status
         shell: bash
