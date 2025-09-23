@@ -404,15 +404,29 @@ jobs:
       - name: Create Issue for Failed Compilation
         if: needs.compile-mql5.outputs.compilation-status == 'failed'
         uses: actions/github-script@v7
+          permissions:
+          issues: write
+        env:
+          CODEX_ITERATION: ${{ github.event.inputs.codex_iteration || '1' }}
+          COMP_STATUS: ${{ needs.compile-mql5.outputs.compilation-status }}
+          ERROR_REPORT: ${{ needs.compile-mql5.outputs.error-report }}
+          SHA: ${{ github.sha }}
         with:
           script: |
-            const issueTitle = `🔄 Codex Auto-Fix Required - Compilation Failed (Iteration ${'${{ github.event.inputs.codex_iteration || ''1'' }}'})`;
+            const {context, github} = require('@actions/github');
+
+            const iteration = process.env.CODEX_ITERATION || '1';
+            const status = process.env.COMP_STATUS || 'failed';
+            const errorSummary = process.env.ERROR_REPORT || '(no parser errors captured)';
+            const commit = process.env.SHA;
+
+            const issueTitle = `🔄 Codex Auto-Fix Required - Compilation Failed (Iteration ${iteration})`;
             const issueBody = `
             ## Compilation Failed - OpenAI Codex Auto-Fix Needed
 
-            **Commit:** ${{ github.sha }}
-            **Status:** ${{ needs.compile-mql5.outputs.compilation-status }}
-            **Iteration:** ${{ github.event.inputs.codex_iteration || '1' }}
+            **Commit:** ${commit}
+            **Status:** ${status}
+            **Iteration:** ${iteration}
 
             ## Action Required
             1. Check the compilation error report in the Actions artifacts
@@ -422,13 +436,8 @@ jobs:
 
             ## Error Summary
             \`\`\`
-            ${{ needs.compile-mql5.outputs.error-report }}
+            ${errorSummary}
             \`\`\`
-
-            ## Next Steps
-            - Download CODEX_ERROR_REPORT.md from Actions artifacts
-            - Apply the suggested fixes using OpenAI Codex
-            - Commit with message: "Codex Fix Iteration ${{ github.event.inputs.codex_iteration || '1' }}: [description]"
 
             *This issue was automatically created by the Mt5-Lab compilation pipeline.*
             `;
@@ -440,6 +449,8 @@ jobs:
               body: issueBody,
               labels: ['compilation-error', 'codex-autofix', 'high-priority']
             });
+
+       
 
       - name: Update Status
         shell: bash
